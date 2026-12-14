@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("downloader", {
   state: () => ipcRenderer.invoke("app-state"),
   saveLinks: (data) => ipcRenderer.invoke("save-links", data),
+  filterLinks: (data) => ipcRenderer.invoke("filter-links", data),
   searchYoutube: (data) => ipcRenderer.invoke("search-youtube", data),
   chooseOutputDirectory: () => ipcRenderer.invoke("choose-output-directory"),
   start: (data) => ipcRenderer.invoke("start-download", data),

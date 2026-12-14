@@ -7,6 +7,7 @@ const { spawn, spawnSync } = require("child_process");
 const https = require("https");
 const { pipeline } = require("stream");
 const { searchYouTube } = require("./lib/youtube-search");
+const { filterLinks } = require("./lib/link-filter");
 const adb = require("./lib/adb");
 const apkInfo = require("./lib/apk-info");
 
@@ -98,8 +99,9 @@ function searchVideos(query, limit) {
   const cleanQuery = String(query || "").trim();
   const safeLimit = Number(limit);
   if (!cleanQuery) throw new Error("Hãy nhập nội dung cần tìm.");
-  if (!Number.isInteger(safeLimit) || safeLimit < 1 || safeLimit > 100) throw new Error("Số kết quả phải từ 1 đến 100.");
-  return searchYouTube(cleanQuery, safeLimit);
+  if (!Number.isInteger(safeLimit) || safeLimit < 1 || safeLimit > 500) throw new Error("Số bài phải từ 1 đến 500.");
+  // yt-dlp is fetched by the first download; before that a search returns at most ~20 videos.
+  return searchYouTube(cleanQuery, safeLimit, path.join(DATA_DIR, ".youtube-tools", "yt-dlp", "yt-dlp.exe"));
 }
 
 function updateSettings() {
@@ -443,6 +445,10 @@ ipcMain.handle("app-state", () => ({
 ipcMain.handle("save-links", (_event, { mode, contents }) => {
   if (!["video", "audio"].includes(mode)) throw new Error("Chế độ tải không hợp lệ.");
   writeText(linkFile(mode), contents);
+});
+ipcMain.handle("filter-links", (_event, { mode, contents, outputDirectory }) => {
+  if (!["video", "audio"].includes(mode)) throw new Error("Chế độ tải không hợp lệ.");
+  return filterLinks({ contents, mode, directory: resolveOutputDirectory(outputDirectory || currentOutputDirectory()) });
 });
 ipcMain.handle("search-youtube", (_event, { query, limit }) => searchVideos(query, limit));
 ipcMain.handle("start-download", (_event, payload) => startDownload(payload));

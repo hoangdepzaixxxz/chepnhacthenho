@@ -688,6 +688,32 @@ $("save-links")?.addEventListener("click", () => {
   saveLinks({ notify: true }).catch((error) => setStatus(error, "error"));
 });
 
+$("filter-links")?.addEventListener("click", async () => {
+  const button = $("filter-links");
+  if (!$("links").value.trim()) return;
+  button.disabled = true;
+  setText(button, "Đang lọc…");
+  try {
+    const result = await window.downloader.filterLinks({ mode, contents: $("links").value, outputDirectory: state.outputDirectory || "" });
+    $("links").value = result.contents;
+    clearFinishedRun();
+    renderCounts();
+    await saveLinks();
+    const removed = result.duplicates + result.existing;
+    setStatus(
+      removed
+        ? `Đã bỏ ${result.duplicates} link trùng và ${result.existing} bài đã có trong thư mục lưu.`
+        : "Không có link trùng hay bài nào đã tải.",
+      "ready",
+    );
+  } catch (error) {
+    setStatus(error, "error");
+  } finally {
+    button.disabled = false;
+    setText(button, "Lọc");
+  }
+});
+
 $("btn-clear-links")?.addEventListener("click", async () => {
   if (!$("links").value.trim()) return;
   if (!confirm(`Xoá toàn bộ link ${MODE_NAMES[mode]} trong danh sách?`)) return;
@@ -705,10 +731,6 @@ $("btn-clear-links")?.addEventListener("click", async () => {
 $("search-form")?.addEventListener("submit", (event) => {
   event.preventDefault();
   runSearch($("search-query")?.value?.trim());
-});
-
-$("search-limit")?.addEventListener("change", () => {
-  if (lastQuery) runSearch(lastQuery);
 });
 
 $("search-results")?.addEventListener("change", renderAddButton);
