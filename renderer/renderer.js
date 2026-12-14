@@ -450,6 +450,7 @@ function markPreview() {
 
 function stopPreview() {
   if (!previewFrame) return;
+  previewFrame.pause?.(); // the <audio> fallback keeps playing once detached
   previewFrame.remove();
   previewFrame = null;
   previewUrl = "";
@@ -463,8 +464,10 @@ function startPreview(video) {
     setStatus("Không nghe thử được bài này.", "error");
     return;
   }
-  if (previewFrame) previewFrame.remove();
-  else document.dispatchEvent(new CustomEvent("preview", { detail: true }));
+  if (previewFrame) {
+    previewFrame.pause?.();
+    previewFrame.remove();
+  } else document.dispatchEvent(new CustomEvent("preview", { detail: true }));
   const frame = document.createElement("iframe");
   frame.className = "music-frame";
   frame.title = "Nghe thử YouTube";
@@ -486,13 +489,38 @@ function startPreview(video) {
   markPreview();
 }
 
+// The embed refused the video (usually its owner blocks embedding): play its audio directly.
+async function previewFromStream(url) {
+  previewFrame.remove();
+  const audio = document.createElement("audio");
+  previewFrame = audio;
+  setStatus("Đang mở bản nghe thử…", "subdued", { toast: false });
+  try {
+    const stream = await window.downloader.previewAudio(videoId(url));
+    if (previewFrame !== audio) return; // stopped or another song chosen meanwhile
+    audio.addEventListener("ended", stopPreview);
+    audio.addEventListener("error", () => {
+      if (previewFrame !== audio) return;
+      stopPreview();
+      setStatus("Không nghe thử được bài này, nhưng vẫn tải về được.", "subdued");
+    });
+    audio.src = stream;
+    document.body.append(audio);
+    await audio.play();
+    setStatus("Đang nghe thử.", "subdued", { toast: false });
+  } catch (error) {
+    if (previewFrame !== audio) return;
+    stopPreview();
+    setStatus(error, "error");
+  }
+}
+
 window.addEventListener("message", (event) => {
   if (!previewFrame || event.source !== previewFrame.contentWindow) return;
   let data;
   try { data = JSON.parse(event.data); } catch { return; }
   if (data.event === "onError") {
-    stopPreview();
-    setStatus("Bài này không cho nghe thử trong ứng dụng, nhưng vẫn tải về được.", "subdued");
+    previewFromStream(previewUrl);
   } else if (data.event === "onStateChange" && data.info === 0) {
     stopPreview(); // the song played to its end
   }
@@ -690,11 +718,18 @@ $("save-links")?.addEventListener("click", () => {
 
 $("filter-links")?.addEventListener("click", async () => {
   const button = $("filter-links");
-  if (!$("links").value.trim()) return;
+  const filterMode = mode;
+  const before = $("links").value;
+  if (!before.trim()) return;
   button.disabled = true;
   setText(button, "Đang lọc…");
   try {
-    const result = await window.downloader.filterLinks({ mode, contents: $("links").value, outputDirectory: state.outputDirectory || "" });
+    const result = await window.downloader.filterLinks({ mode, contents: before, outputDirectory: state.outputDirectory || "" });
+    // Title lookups can take a while; never overwrite a tab or edits that changed meanwhile.
+    if (mode !== filterMode || $("links").value !== before) {
+      setStatus("Danh sách đã thay đổi trong lúc lọc, hãy bấm Lọc lại.", "error");
+      return;
+    }
     $("links").value = result.contents;
     clearFinishedRun();
     renderCounts();
@@ -758,6 +793,11 @@ $("add-search")?.addEventListener("click", async () => {
   try {
     const selected = selectedResults().map((video) => video.url);
     if (!selected.length) return;
+    const keywordFolder = lastQuery ? await window.downloader.searchOutputDirectory(lastQuery) : "";
+    if (keywordFolder) {
+      state.outputDirectory = keywordFolder;
+      renderOutputDirectory(keywordFolder);
+    }
     const currentText = $("links")?.value || "";
     const existing = new Set(linkLines(currentText));
     const newUrls = selected.filter((url) => !existing.has(url));
@@ -768,7 +808,7 @@ $("add-search")?.addEventListener("click", async () => {
     closeSearch();
     setStatus(
       newUrls.length
-        ? `Đã thêm ${newUrls.length} bài vào danh sách ${MODE_NAMES[mode]}.`
+        ? `Đã thêm ${newUrls.length} bài vào danh sách ${MODE_NAMES[mode]}.${keywordFolder ? ` Sẽ lưu vào thư mục ${folderName(keywordFolder)}.` : ""}`
         : "Các bài đã chọn đều có sẵn trong danh sách.",
       "ready",
     );
@@ -781,13 +821,14 @@ $("empty-search")?.addEventListener("click", () => $("search-query")?.focus());
 $("empty-paste")?.addEventListener("click", () => $("links")?.focus());
 
 function openOutputFolder() {
-  window.downloader.openOutput().catch((error) => setStatus(error, "error"));
+  window.downloader.openOutput(state.outputDirectory || "").catch((error) => setStatus(error, "error"));
 }
 $("open-output")?.addEventListener("click", openOutputFolder);
 
 $("choose-output-directory")?.addEventListener("click", async () => {
   try {
     const directory = await window.downloader.chooseOutputDirectory();
+    if (!directory) return; // cancelled: keep the current (maybe keyword) folder
     state.outputDirectory = directory;
     renderOutputDirectory(directory);
     setStatus(`Sẽ lưu vào ${folderName(directory)}.`, "ready");

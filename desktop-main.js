@@ -3,10 +3,10 @@ const { autoUpdater } = require("electron-updater");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { spawn, spawnSync } = require("child_process");
+const { spawn, spawnSync, execFile } = require("child_process");
 const https = require("https");
 const { pipeline } = require("stream");
-const { searchYouTube } = require("./lib/youtube-search");
+const { searchYouTube, createSearchOutputFolder } = require("./lib/youtube-search");
 const { filterLinks } = require("./lib/link-filter");
 const adb = require("./lib/adb");
 const apkInfo = require("./lib/apk-info");
@@ -17,9 +17,11 @@ const APP_DIR = app.isPackaged ? path.dirname(process.execPath) : __dirname;
 const DATA_DIR = app.isPackaged
   ? path.join(process.env.LOCALAPPDATA || app.getPath("appData"), "AutoMusicPro")
   : __dirname;
+// Fetched by the first download (1.js); search and preview reuse them.
+const YTDLP_EXE = path.join(DATA_DIR, ".youtube-tools", "yt-dlp", "yt-dlp.exe");
+const DENO_EXE = path.join(DATA_DIR, ".youtube-tools", "deno.exe");
 const RENDERER_DIR = app.isPackaged ? path.join(process.resourcesPath, "renderer") : path.join(__dirname, "renderer");
 const OUTPUT_ROOT = path.join(process.env.USERPROFILE || os.homedir(), "Documents", "chepnhacthenho");
-const DOWNLOAD_SETTINGS = path.join(app.getPath("userData"), "download-settings.json");
 const ADB_SETTINGS = path.join(app.getPath("userData"), "adb-settings.json");
 // adb the app downloads on demand (so the installer need not bundle it).
 const PLATFORM_TOOLS_DIR = path.join(DATA_DIR, "platform-tools");
@@ -67,19 +69,18 @@ function resolveOutputDirectory(value) {
   return directory;
 }
 
+// No folder is chosen by default, on every launch: songs from a search then go to
+// chepnhacthenho\<keyword>. A folder picked with the chooser lasts until the app closes.
+let chosenOutputDirectory = "";
+
 function currentOutputDirectory() {
   fs.mkdirSync(OUTPUT_ROOT, { recursive: true });
-  try {
-    const settings = JSON.parse(fs.readFileSync(DOWNLOAD_SETTINGS, "utf8"));
-    return resolveOutputDirectory(settings.outputDirectory);
-  } catch {
-    return OUTPUT_ROOT;
-  }
+  return chosenOutputDirectory || OUTPUT_ROOT;
 }
 
-function saveOutputDirectory(directory) {
-  fs.mkdirSync(path.dirname(DOWNLOAD_SETTINGS), { recursive: true });
-  fs.writeFileSync(DOWNLOAD_SETTINGS, `${JSON.stringify({ outputDirectory: directory }, null, 2)}\n`, "utf8");
+// Returns "" when the user picked a folder of their own this session.
+function searchOutputDirectory(query) {
+  return chosenOutputDirectory ? "" : createSearchOutputFolder(OUTPUT_ROOT, String(query || "").trim());
 }
 
 async function chooseOutputDirectory() {
@@ -89,9 +90,10 @@ async function chooseOutputDirectory() {
     buttonLabel: "Chọn thư mục này",
     properties: ["openDirectory", "createDirectory"],
   });
-  if (result.canceled || !result.filePaths[0]) return currentOutputDirectory();
+  if (result.canceled || !result.filePaths[0]) return "";
   const directory = resolveOutputDirectory(result.filePaths[0]);
-  saveOutputDirectory(directory);
+  // Picking the chepnhacthenho root itself turns keyword folders back on.
+  chosenOutputDirectory = path.resolve(directory).toLowerCase() === path.resolve(OUTPUT_ROOT).toLowerCase() ? "" : directory;
   return directory;
 }
 
@@ -101,7 +103,26 @@ function searchVideos(query, limit) {
   if (!cleanQuery) throw new Error("Hãy nhập nội dung cần tìm.");
   if (!Number.isInteger(safeLimit) || safeLimit < 1 || safeLimit > 500) throw new Error("Số bài phải từ 1 đến 500.");
   // yt-dlp is fetched by the first download; before that a search returns at most ~20 videos.
-  return searchYouTube(cleanQuery, safeLimit, path.join(DATA_DIR, ".youtube-tools", "yt-dlp", "yt-dlp.exe"));
+  return searchYouTube(cleanQuery, safeLimit, YTDLP_EXE);
+}
+
+// Many official music videos refuse the embedded player; yt-dlp still reaches their audio,
+// so a preview falls back to playing that stream directly.
+function previewAudioUrl(id) {
+  if (!/^[\w-]{11}$/.test(String(id))) throw new Error("Link video không hợp lệ.");
+  if (!fs.existsSync(YTDLP_EXE) || !fs.existsSync(DENO_EXE)) {
+    throw new Error("Bài này không cho nghe thử trên trình phát YouTube. Tải một bài bất kỳ trước để app cài công cụ nghe thử.");
+  }
+  return new Promise((resolve, reject) => {
+    execFile(YTDLP_EXE, [
+      "--no-warnings", "--no-playlist", "--js-runtimes", `deno:${DENO_EXE}`,
+      "--format", "bestaudio[ext=m4a]/bestaudio", "--get-url", `https://www.youtube.com/watch?v=${id}`,
+    ], { windowsHide: true, timeout: 60_000, env: { ...process.env, PYTHONUTF8: "1" } }, (error, stdout, stderr) => {
+      const url = String(stdout).split(/\r?\n/).find((line) => line.startsWith("https://"));
+      if (url) resolve(url);
+      else reject(new Error(`Không nghe thử được bài này: ${String(stderr || error?.message || "").trim().split(/\r?\n/).pop()}`));
+    });
+  });
 }
 
 function updateSettings() {
@@ -448,14 +469,18 @@ ipcMain.handle("save-links", (_event, { mode, contents }) => {
 });
 ipcMain.handle("filter-links", (_event, { mode, contents, outputDirectory }) => {
   if (!["video", "audio"].includes(mode)) throw new Error("Chế độ tải không hợp lệ.");
-  return filterLinks({ contents, mode, directory: resolveOutputDirectory(outputDirectory || currentOutputDirectory()) });
+  // Keyword folders split the library, so songs anywhere under chepnhacthenho count as downloaded.
+  fs.mkdirSync(OUTPUT_ROOT, { recursive: true });
+  return filterLinks({ contents, mode, directories: [resolveOutputDirectory(outputDirectory || currentOutputDirectory()), OUTPUT_ROOT] });
 });
+ipcMain.handle("preview-audio", (_event, id) => previewAudioUrl(id));
 ipcMain.handle("search-youtube", (_event, { query, limit }) => searchVideos(query, limit));
 ipcMain.handle("start-download", (_event, payload) => startDownload(payload));
 ipcMain.handle("choose-output-directory", chooseOutputDirectory);
 ipcMain.handle("stop-download", stopDownload);
-ipcMain.handle("open-output", async () => {
-  const error = await shell.openPath(currentOutputDirectory());
+ipcMain.handle("search-output-directory", (_event, query) => searchOutputDirectory(query));
+ipcMain.handle("open-output", async (_event, directory) => {
+  const error = await shell.openPath(resolveOutputDirectory(directory || currentOutputDirectory()));
   if (error) throw new Error(error);
 });
 ipcMain.handle("open-external", async (_event, url) => {

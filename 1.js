@@ -347,24 +347,7 @@ async function chooseOutputFolder() {
 }
 
 function createSearchOutputFolder(query) {
-  let folderName = String(query)
-    .normalize("NFC")
-    .replace(/[<>:"/\\|?*\u0000-\u001F]/g, " ")
-    .replace(/[\s-]+/g, "_")
-    .replace(/^[._]+|[._]+$/g, "")
-    .trim()
-    .slice(0, 80)
-    .replace(/[._]+$/g, "") || "ket_qua_tim_kiem";
-  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(folderName)) {
-    folderName = `_${folderName}`;
-  }
-  const rootDirectory = path.resolve(OUTPUT_ROOT);
-  const outputDirectory = path.resolve(rootDirectory, folderName);
-  if (!outputDirectory.startsWith(`${rootDirectory}${path.sep}`)) {
-    throw new Error("Tên thư mục từ khóa không hợp lệ.");
-  }
-  fs.mkdirSync(outputDirectory, { recursive: true });
-  return outputDirectory;
+  return require("./lib/youtube-search").createSearchOutputFolder(OUTPUT_ROOT, query);
 }
 
 async function chooseNextAction() {

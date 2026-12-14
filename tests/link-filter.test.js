@@ -8,7 +8,8 @@ const { formatDuration } = require("../lib/youtube-search");
 
 test("filterLinks drops repeated ids and videos already in the folder", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "filter-"));
-  fs.writeFileSync(path.join(dir, "Old Song [AAAAAAAAAAA].mp3"), "");
+  fs.mkdirSync(path.join(dir, "keyword"));
+  fs.writeFileSync(path.join(dir, "keyword", "Old Song [AAAAAAAAAAA].mp3"), "");
   fs.writeFileSync(path.join(dir, "Lạc Trôi： Official MV [ZZZZZZZZZZZ].mp3"), "");
   fs.writeFileSync(path.join(dir, "Video Only [CCCCCCCCCCC].mp4"), ""); // other mode: ignored
   const titles = { BBBBBBBBBBB: "Lạc Trôi: Official MV", CCCCCCCCCCC: "Video Only", DDDDDDDDDDD: "New Song" };
@@ -22,7 +23,7 @@ test("filterLinks drops repeated ids and videos already in the folder", async ()
   ].join("\n");
   const result = await filterLinks({
     contents,
-    directory: dir,
+    directories: [dir, path.join(dir, "missing")],
     mode: "audio",
     getTitle: async (id) => { if (id === "EEEEEEEEEEE") throw new Error("offline"); return titles[id]; },
   });
